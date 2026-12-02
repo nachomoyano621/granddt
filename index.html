@@ -243,6 +243,29 @@
             font-weight: 500;
             white-space: nowrap;
         }
+        .asado-badge {
+            font-size: 0.6rem;
+            background: #ffedd5;
+            color: #9a3412;
+            padding: 2px 6px;
+            border-radius: 15px;
+            margin-left: 5px;
+            font-weight: 500;
+            white-space: nowrap;
+            cursor: help;
+        }
+        body.dark .asado-badge { background: #7c2d12; color: #fed7aa; }
+        .stat-card-asado {
+            background: linear-gradient(135deg, #ffedd5 0%, #fff7ed 100%);
+            border-left: 6px solid #ea580c;
+        }
+        body.dark .stat-card-asado {
+            background: linear-gradient(135deg, #7c2d12 0%, #431407 100%);
+            border-left: 6px solid #fb923c;
+            color: #e2e8f0;
+        }
+        body.dark .stat-card-asado .stat-sub { color: #fed7aa; }
+        .stat-card-asado .stat-sub { color: #9a3412; }
         footer {
             background: var(--footer-bg);
             padding: 1rem;
@@ -321,6 +344,11 @@
             <div class="stat-number" id="avgPaulo">--</div>
             <div class="stat-sub">Paulo · <span id="countPaulo">--</span> torneos</div>
         </div>
+        <div class="stat-card stat-card-asado">
+            <div class="stat-title">🥩 Asados en juego</div>
+            <div class="stat-number" id="totalAsados">--</div>
+            <div class="stat-sub" id="asadosDetalle">--</div>
+        </div>
     </div>
     <div class="graph-container">
         <div class="chart-wrapper"><div class="chart-inner"><canvas id="evolutionChart"></canvas></div></div>
@@ -385,7 +413,9 @@
         { torneo: "Primera División 2024(2)", nacho: 1201, paulo: 1477 },
         { torneo: "Primera División 2025", nacho: 1039, paulo: 978 },
         { torneo: "Clausura 2025", nacho: 1184, paulo: 1156 },
-        { torneo: "Apertura 2026", nacho: 1053, paulo: 1026 }
+        // asado: true → se jugó por un asado (lo paga el que pierde)
+        { torneo: "Apertura 2026", nacho: 1053, paulo: 1026, asado: true },
+        { torneo: "Clausura 2026", nacho: 1096, paulo: 1090, asado: true }
     ];
     const torneosConIndice = torneosRaw.map((item, idx) => ({ ...item, originalIndex: idx }));
     
@@ -480,9 +510,23 @@
                     cellTorneo.appendChild(badgeSpan);
                 }
             }
+            if (t.asado) {
+                const deudor = deudorAsado(t);
+                const asadoSpan = document.createElement('span');
+                asadoSpan.className = 'asado-badge';
+                asadoSpan.innerText = deudor ? `🥩 debe ${deudor}` : '🥩';
+                asadoSpan.title = 'Se jugó por un asado';
+                cellTorneo.appendChild(asadoSpan);
+            }
         });
     }
     
+    // Quién paga el asado: el que perdió (null si empate o faltan datos)
+    function deudorAsado(t) {
+        if (t.nacho == null || t.paulo == null || t.nacho === t.paulo) return null;
+        return t.nacho > t.paulo ? 'Paulo' : 'Nacho';
+    }
+
     // Estadísticas globales
     function calcularEstadisticas(torneos) {
         let ganadosNacho = 0, ganadosPaulo = 0, empates = 0;
@@ -516,7 +560,16 @@
     document.getElementById('totalComparadosPaulo').innerText = totalAmbos;
     document.getElementById('countNacho').innerText = torneosRaw.filter(t => t.nacho !== null).length;
     document.getElementById('countPaulo').innerText = torneosRaw.filter(t => t.paulo !== null).length;
-    
+
+    // Asados
+    const torneosAsado = torneosRaw.filter(t => t.asado);
+    const deudas = { Nacho: 0, Paulo: 0 };
+    torneosAsado.forEach(t => { const d = deudorAsado(t); if (d) deudas[d]++; });
+    document.getElementById('totalAsados').innerText = torneosAsado.length;
+    const detalle = Object.entries(deudas).filter(([, n]) => n > 0)
+        .map(([quien, n]) => `${quien} debe ${n} ${n === 1 ? 'asado' : 'asados'}`);
+    document.getElementById('asadosDetalle').innerText = detalle.length ? detalle.join(' · ') : 'Nadie debe nada';
+
     function setupSortEvents() {
         const thTorneo = document.getElementById('thTorneo');
         const thNacho = document.getElementById('thNacho');
@@ -536,14 +589,19 @@
     }
     
     function initDefault() {
+        // Por defecto, los torneos más recientes primero
         activeColumn = 'torneo';
-        activeDirection = 'asc';
-        sortState.torneo = 'asc';
-        currentData = sortTorneo([...torneosConIndice], 'asc');
+        activeDirection = 'desc';
+        sortState.torneo = 'desc';
+        currentData = sortTorneo([...torneosConIndice], 'desc');
         renderTable(currentData);
         updateSortVisual();
     }
     
+    // Tabla primero: si el CDN de Chart.js falla, la tabla y los contadores igual se ven
+    initDefault();
+    setupSortEvents();
+
     // Gráfico
     const torneosGrafico = torneosRaw.filter(t => t.nacho !== null && t.paulo !== null);
     const labels = torneosGrafico.map(t => t.torneo);
@@ -551,7 +609,7 @@
     const pauloData = torneosGrafico.map(t => t.paulo);
     const ctx = document.getElementById('evolutionChart').getContext('2d');
     const isMobile = window.innerWidth <= 768;
-    let chart = new Chart(ctx, {
+    const chart = (typeof Chart === 'undefined') ? null : new Chart(ctx, {
         type: 'line',
         data: {
             labels: labels,
@@ -564,7 +622,18 @@
             responsive: true,
             maintainAspectRatio: true,
             plugins: {
-                tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${ctx.raw} pts` } },
+                tooltip: { callbacks: {
+                    title: (items) => {
+                        const t = torneosGrafico[items[0].dataIndex];
+                        return t.asado ? `${t.torneo} 🥩` : t.torneo;
+                    },
+                    label: (ctx) => `${ctx.dataset.label}: ${ctx.raw} pts`,
+                    footer: (items) => {
+                        const t = torneosGrafico[items[0].dataIndex];
+                        const d = t.asado ? deudorAsado(t) : null;
+                        return d ? `Asado lo debe ${d}` : '';
+                    }
+                } },
                 legend: { position: 'top', labels: { font: { size: isMobile ? 11 : 13 } } }
             },
             scales: {
@@ -588,6 +657,7 @@
         }
     });
     function updateChartColors() {
+        if (!chart) return;
         const isDark = document.body.classList.contains('dark');
         const textColor = isDark ? '#e2e8f0' : '#0f172a';
         if (chart.options.plugins.legend) chart.options.plugins.legend.labels.color = textColor;
@@ -597,6 +667,7 @@
         chart.update();
     }
     window.addEventListener('resize', () => {
+        if (!chart) return;
         const newMobile = window.innerWidth <= 768;
         chart.options.plugins.legend.labels.font.size = newMobile ? 11 : 13;
         chart.options.scales.x.ticks.font.size = newMobile ? 8 : 10;
@@ -614,17 +685,20 @@
         chart.update();
     });
     const darkToggle = document.getElementById('darkModeToggle');
-    darkToggle.addEventListener('click', () => {
-        document.body.classList.toggle('dark');
-        darkToggle.innerHTML = document.body.classList.contains('dark') ? '☀️ Modo claro' : '🌙 Modo oscuro';
+    function applyDarkMode(isDark) {
+        document.body.classList.toggle('dark', isDark);
+        darkToggle.innerHTML = isDark ? '☀️ Modo claro' : '🌙 Modo oscuro';
         updateChartColors();
-        renderTable(currentData);  // refresca las clases de ganador
+    }
+    darkToggle.addEventListener('click', () => {
+        const isDark = !document.body.classList.contains('dark');
+        applyDarkMode(isDark);
+        try { localStorage.setItem('granddt-dark', isDark ? '1' : '0'); } catch (e) {}
     });
-    
-    initDefault();
-    setupSortEvents();
-    updateChartColors();
-    if (window.innerWidth <= 768) document.getElementById('scrollHint').style.display = 'flex';
+
+    let savedDark = null;
+    try { savedDark = localStorage.getItem('granddt-dark'); } catch (e) {}
+    applyDarkMode(savedDark === '1');
 </script>
 </body>
 </html>
